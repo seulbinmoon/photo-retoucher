@@ -1,14 +1,15 @@
 import { defaultLookParams, zeroGeometry, type LookParams, type Adjust, type PhotoNudge, type Geometry } from './retouch/types';
 import { decodeImage } from './retouch/decode';
 import { extractLook } from './retouch/reference';
-import { processFile, processPixels } from './retouch/pipeline';
+import { processFile, processPixels, type BurnInput } from './retouch/pipeline';
 import { warpGeometry } from './retouch/geometry';
 import { sharpen } from './retouch/sharpen';
+import { applyLocalBurn } from './retouch/dodgeburn';
 import { analyzeImage, analyzeBatch, type ImageStats, type AutoParams } from './retouch/autocorrect';
 import JSZip from 'jszip';
 
 type Preview = { pixels: Uint8ClampedArray; w: number; h: number };
-type Row = { id: string; file: File; beforeUrl: string; afterUrl: string; blob: Blob; nudge: PhotoNudge; geometry: Geometry; preview: Preview; stats: ImageStats };
+type Row = { id: string; file: File; beforeUrl: string; afterUrl: string; blob: Blob; nudge: PhotoNudge; geometry: Geometry; preview: Preview; stats: ImageStats; burn: number; mask: OffscreenCanvas | null };
 
 const GEO: { key: keyof Geometry; label: string }[] = [
   { key: 'vKeystone', label: '세로 원근' },
@@ -35,6 +36,14 @@ let reprocessTimer: number | undefined;
 let auto: AutoParams | null = null;   // 배치 전체에서 도출한 통일 자동보정값
 let smartAuto = true;                 // 스마트 자동보정 on/off
 let refUrl: string | null = null;     // 기준 이미지 미리보기 URL
+// 국소 노출 줄이기(브러쉬) 상태
+let brushMode = false;
+let brushSize = 24;                   // 0..100 (긴 변 대비 %)
+let brushErase = false;
+let painting = false;
+let lastPt: { u: number; v: number } | null = null;
+let brushCursor: { u: number; v: number } | null = null;
+let baseBuf: { id: string; px: Uint8ClampedArray; w: number; h: number } | null = null; // 번 적용 전 파이프라인 결과 캐시
 
 // 로드된 모든 사진을 함께 분석해 하나의 통일 자동값을 도출 (off면 null → 기본 보정)
 function recomputeAuto() {
@@ -83,7 +92,7 @@ function makePreview(pixels: Uint8ClampedArray, w: number, h: number, maxEdge = 
   const scale = Math.min(1, maxEdge / Math.max(w, h));
   const tw = Math.max(1, Math.round(w * scale)), th = Math.max(1, Math.round(h * scale));
   const src = new OffscreenCanvas(w, h);
-  src.getContext('2d')!.putImageData(new ImageData(pixels, w, h), 0, 0);
+  src.getContext('2d')!.putImageData(new ImageData(pixels as Uint8ClampedArray<ArrayBuffer>, w, h), 0, 0);
   const dst = new OffscreenCanvas(tw, th);
   const dctx = dst.getContext('2d')!;
   dctx.imageSmoothingQuality = 'high';
@@ -137,6 +146,44 @@ function renderControls() {
       (v) => { look = { ...look, adjust: { ...look.adjust, [key]: v } }; reprocessAll(); },
     ));
   }
+}
+
+function setBrushMode(on: boolean) {
+  brushMode = on;
+  const cv = $('nudgePreview') as HTMLCanvasElement;
+  cv.classList.toggle('brushing', on);
+  const r = rows.find((x) => x.id === selectedId);
+  if (!r) return;
+  if (on) paintPreview(r); else { brushCursor = null; drawFullToCanvas(r); }
+  renderBrushControls(r);
+}
+
+function renderBrushControls(r: Row) {
+  const wrap = $('brushControls'); wrap.innerHTML = '';
+  const btns = document.createElement('div'); btns.className = 'brush-btns';
+  const modeBtn = document.createElement('button');
+  modeBtn.type = 'button';
+  modeBtn.className = 'btn btn-sm ' + (brushMode ? 'btn-primary' : 'btn-secondary');
+  modeBtn.textContent = brushMode ? '● 브러쉬 켜짐 — 문지르기' : '브러쉬 켜기';
+  modeBtn.addEventListener('click', () => setBrushMode(!brushMode));
+  const eraseBtn = document.createElement('button');
+  eraseBtn.type = 'button';
+  eraseBtn.className = 'btn btn-sm ' + (brushErase ? 'btn-primary' : 'btn-secondary');
+  eraseBtn.textContent = brushErase ? '지우개 켜짐' : '지우개';
+  eraseBtn.addEventListener('click', () => { brushErase = !brushErase; renderBrushControls(r); });
+  btns.appendChild(modeBtn); btns.appendChild(eraseBtn);
+  wrap.appendChild(btns);
+  wrap.appendChild(slider('세기', Math.round(r.burn * 100), 0, 100,
+    (v) => { r.burn = v / 100; paintPreview(r); scheduleFull(r); }, (v) => `${v}%`));
+  wrap.appendChild(slider('브러쉬 크기', brushSize, 5, 100,
+    (v) => { brushSize = v; const rr = rows.find((x) => x.id === selectedId); if (rr && brushMode) paintPreview(rr); }));
+  const clr = document.createElement('button');
+  clr.type = 'button'; clr.className = 'btn btn-ghost btn-sm btn-block'; clr.textContent = '칠한 것 전체 지우기';
+  clr.addEventListener('click', () => { r.mask = null; paintPreview(r); scheduleFull(r); });
+  wrap.appendChild(clr);
+  const hint = document.createElement('div'); hint.className = 'brush-hint';
+  hint.textContent = '브러쉬를 켠 뒤, 가운데 큰 사진에서 너무 밝은 부분을 문지르세요. 여러 번 덧칠할수록 진해지고, 지우개로 되돌릴 수 있습니다.';
+  wrap.appendChild(hint);
 }
 
 function renderGrid() {
@@ -213,26 +260,102 @@ function renderNudge() {
       (v) => { r.geometry = { ...r.geometry, [key]: v }; livePreview(r); scheduleFull(r); },
     ));
   }
+  renderBrushControls(r);
   livePreview(r);
   drawFullToCanvas(r);
 }
 
 let fullTimer: number | undefined;
 
-// 슬라이더 드래그 중: 축소본으로 즉시 캔버스 렌더 (실시간)
-function livePreview(r: Row) {
+// ===== 국소 노출 줄이기(브러쉬) =====
+function ensureMask(r: Row): OffscreenCanvas {
+  if (!r.mask) r.mask = new OffscreenCanvas(r.preview.w, r.preview.h);
+  return r.mask;
+}
+// 마스크(alpha=칠한 정도)를 목표 해상도 coverage 배열로 변환
+function maskCoverage(r: Row, w: number, h: number): Float32Array {
+  const src = r.mask!;
+  let data: Uint8ClampedArray;
+  if (src.width === w && src.height === h) {
+    data = src.getContext('2d')!.getImageData(0, 0, w, h).data;
+  } else {
+    const tmp = new OffscreenCanvas(w, h);
+    const t = tmp.getContext('2d')!;
+    t.imageSmoothingEnabled = true;
+    t.drawImage(src, 0, 0, w, h);
+    data = t.getImageData(0, 0, w, h).data;
+  }
+  const cov = new Float32Array(w * h);
+  for (let i = 0; i < cov.length; i++) cov[i] = data[i * 4 + 3] / 255;
+  return cov;
+}
+function burnInputFor(r: Row): BurnInput | null {
+  if (!(r.burn > 0) || !r.mask) return null;
+  return { strength: r.burn, sampleCoverage: (w, h) => maskCoverage(r, w, h) };
+}
+function brushRadiusPx(long: number): number {
+  return Math.max(3, (brushSize / 100) * long * 0.5);
+}
+function stampDab(m: OffscreenCanvas, x: number, y: number, R: number) {
+  const ctx = m.getContext('2d')!;
+  ctx.globalCompositeOperation = brushErase ? 'destination-out' : 'source-over';
+  const g = ctx.createRadialGradient(x, y, 0, x, y, R);
+  g.addColorStop(0, 'rgba(255,255,255,0.4)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, R, 0, Math.PI * 2); ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+}
+// from→to 사이를 촘촘히 찍어 끊김 없는 획
+function stampLine(r: Row, from: { u: number; v: number }, to: { u: number; v: number }) {
+  const m = ensureMask(r);
+  const R = brushRadiusPx(Math.max(m.width, m.height));
+  const x0 = from.u * m.width, y0 = from.v * m.height, x1 = to.u * m.width, y1 = to.v * m.height;
+  const dist = Math.hypot(x1 - x0, y1 - y0);
+  const n = Math.max(1, Math.ceil(dist / Math.max(1, R * 0.25)));
+  for (let i = 1; i <= n; i++) { const t = i / n; stampDab(m, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, R); }
+}
+function drawBrushCursor(cv: HTMLCanvasElement, u: number, v: number) {
+  const ctx = cv.getContext('2d')!;
+  const R = brushRadiusPx(Math.max(cv.width, cv.height));
+  const x = u * cv.width, y = v * cv.height;
+  ctx.save();
+  ctx.lineWidth = Math.max(1, cv.width / 600);
+  ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+  ctx.beginPath(); ctx.arc(x, y, R + 1, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = brushErase ? 'rgba(255,150,140,0.95)' : 'rgba(255,255,255,0.95)';
+  ctx.beginPath(); ctx.arc(x, y, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+// 파이프라인(번 적용 전) 결과 계산 → 캐시. 파라미터 바뀔 때만 호출.
+function computeBase(r: Row) {
   const p = r.preview;
   const colored = processPixels(p.pixels, look, r.nudge, auto);
   const warped = warpGeometry(colored, p.w, p.h, r.geometry);
   const out = sharpen(warped, p.w, p.h, 0.3);
+  baseBuf = { id: r.id, px: out, w: p.w, h: p.h };
+}
+// 캐시된 base + 번 마스크를 합쳐 캔버스에 그림 (브러쉬 드래그 시 base 재계산 없이 빠르게)
+function paintPreview(r: Row) {
+  if (!baseBuf || baseBuf.id !== r.id) computeBase(r);
+  const b = baseBuf!;
+  const out: Uint8ClampedArray = (r.burn > 0 && r.mask) ? applyLocalBurn(b.px, maskCoverage(r, b.w, b.h), r.burn) : b.px;
   const cv = $('nudgePreview') as HTMLCanvasElement;
-  cv.width = p.w; cv.height = p.h;
-  cv.getContext('2d')!.putImageData(new ImageData(out, p.w, p.h), 0, 0);
+  cv.width = b.w; cv.height = b.h;
+  cv.getContext('2d')!.putImageData(new ImageData(out as Uint8ClampedArray<ArrayBuffer>, b.w, b.h), 0, 0);
   if (gridOn) drawGrid(cv);
+  if (brushMode && brushCursor) drawBrushCursor(cv, brushCursor.u, brushCursor.v);
+}
+
+// 슬라이더/파라미터 변경 시: 파이프라인 재계산 + 번 반영해 즉시 렌더
+function livePreview(r: Row) {
+  computeBase(r);
+  paintPreview(r);
 }
 
 // 드래그가 멈추면: 풀해상도 결과를 미리보기 캔버스에 그려 선명하게 표시
 function drawFullToCanvas(r: Row) {
+  if (brushMode) return; // 브러쉬 편집 중엔 실시간 미리보기(번 포함) 유지
   const img = new Image();
   img.onload = () => {
     if (selectedId !== r.id) return;
@@ -284,7 +407,7 @@ function scheduleFull(r: Row) {
 }
 
 async function reprocessRow(r: Row) {
-  const blob = await processFile(r.file, look, r.nudge, r.geometry, undefined, auto);
+  const blob = await processFile(r.file, look, r.nudge, r.geometry, undefined, auto, burnInputFor(r));
   URL.revokeObjectURL(r.afterUrl);
   r.blob = blob; r.afterUrl = URL.createObjectURL(blob);
   renderGrid();
@@ -303,7 +426,7 @@ async function runReprocessAll() {
   setBusy(true); setStatus('처리 중…');
   for (const r of rows) {
     try {
-      const blob = await processFile(r.file, look, r.nudge, r.geometry, undefined, auto);
+      const blob = await processFile(r.file, look, r.nudge, r.geometry, undefined, auto, burnInputFor(r));
       if (my !== gen) { setBusy(false); return; } // 더 새로운 조정이 시작됨 → 폐기
       if (r.afterUrl) URL.revokeObjectURL(r.afterUrl);
       r.blob = blob; r.afterUrl = URL.createObjectURL(blob);
@@ -346,6 +469,7 @@ async function addPhotos(files: File[]) {
         rows.push({
           id: uid(), file: f, nudge: {}, geometry: { ...zeroGeometry }, preview, stats,
           beforeUrl: URL.createObjectURL(f), afterUrl: URL.createObjectURL(f), blob: new Blob(),
+          burn: 0, mask: null,
         });
         renderGrid(); // 원본 썸네일 즉시 표시(처리되면 보정본으로 교체)
       } catch (e) {
@@ -428,7 +552,7 @@ function wire() {
   });
   const cmp = $('compareBtn') as HTMLElement;
   const holdOn = (e: Event) => { e.preventDefault(); comparing = true; const r = rows.find((x) => x.id === selectedId); if (r) showOriginal(r); };
-  const holdOff = () => { comparing = false; const r = rows.find((x) => x.id === selectedId); if (r) drawFullToCanvas(r); };
+  const holdOff = () => { comparing = false; const r = rows.find((x) => x.id === selectedId); if (r) { if (brushMode) paintPreview(r); else drawFullToCanvas(r); } };
   cmp.addEventListener('pointerdown', holdOn);
   cmp.addEventListener('pointerup', holdOff);
   cmp.addEventListener('pointerleave', holdOff);
@@ -440,6 +564,37 @@ function wire() {
     const r = rows.find((x) => x.id === selectedId);
     if (r) livePreview(r); // 즉시 반영
   });
+  // 브러쉬 페인팅 (가운데 큰 사진 위 드래그)
+  const canvasEl = $('nudgePreview') as HTMLCanvasElement;
+  const uvOf = (e: PointerEvent) => {
+    const rect = canvasEl.getBoundingClientRect();
+    let u = (e.clientX - rect.left) / rect.width, v = (e.clientY - rect.top) / rect.height;
+    u = u < 0 ? 0 : u > 1 ? 1 : u; v = v < 0 ? 0 : v > 1 ? 1 : v;
+    return { u, v };
+  };
+  canvasEl.addEventListener('pointerdown', (e) => {
+    if (!brushMode) return;
+    const r = rows.find((x) => x.id === selectedId); if (!r) return;
+    e.preventDefault(); painting = true;
+    try { canvasEl.setPointerCapture(e.pointerId); } catch { /* noop */ }
+    const uv = uvOf(e); brushCursor = uv; ensureMask(r);
+    stampLine(r, uv, uv); lastPt = uv; paintPreview(r);
+  });
+  canvasEl.addEventListener('pointermove', (e) => {
+    if (!brushMode) return;
+    const r = rows.find((x) => x.id === selectedId); if (!r) return;
+    const uv = uvOf(e); brushCursor = uv;
+    if (painting && lastPt) { stampLine(r, lastPt, uv); lastPt = uv; }
+    paintPreview(r);
+  });
+  const endPaint = () => {
+    const r = rows.find((x) => x.id === selectedId);
+    if (painting) { painting = false; lastPt = null; if (r) scheduleFull(r); }
+    if (r && brushMode) paintPreview(r);
+  };
+  canvasEl.addEventListener('pointerup', endPaint);
+  canvasEl.addEventListener('pointercancel', endPaint);
+  canvasEl.addEventListener('pointerleave', () => { brushCursor = null; endPaint(); });
   $('downloadOneBtn').addEventListener('click', () => {
     const r = rows.find((x) => x.id === selectedId);
     if (!r) return;

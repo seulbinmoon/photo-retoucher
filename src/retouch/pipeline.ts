@@ -16,6 +16,13 @@ import { decodeImage } from './decode';
 import { encodeJpeg } from './encode';
 import { warpGeometry } from './geometry';
 import { sharpen } from './sharpen';
+import { applyLocalBurn } from './dodgeburn';
+
+// 국소 노출 줄이기(브러쉬). sampleCoverage 는 최종(워프 후) 해상도 w*h 의 coverage 배열을 돌려줌.
+export type BurnInput = {
+  strength: number;
+  sampleCoverage: (w: number, h: number) => ArrayLike<number>;
+};
 
 export async function processFile(
   file: File,
@@ -24,10 +31,12 @@ export async function processFile(
   geometry?: Geometry,
   opts?: { longEdge?: number; quality?: number },
   auto?: AutoParams | null,
+  burn?: BurnInput | null,
 ): Promise<Blob> {
   const { width, height, pixels } = await decodeImage(file);
   const graded = processPixels(pixels, look, nudge, auto);
   const warped = geometry ? warpGeometry(graded, width, height, geometry) : graded;
-  const out = sharpen(warped, width, height, 0.3);
+  let out: Uint8ClampedArray = sharpen(warped, width, height, 0.3);
+  if (burn && burn.strength > 0) out = applyLocalBurn(out, burn.sampleCoverage(width, height), burn.strength);
   return encodeJpeg(out, width, height, opts);
 }

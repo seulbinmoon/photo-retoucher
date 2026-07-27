@@ -148,6 +148,12 @@
   .acc-badge.accent { color:var(--accent-on); background:var(--accent); }
   .acc-body { padding:2px 12px 14px; }
 
+  /* 국소 노출 브러쉬 */
+  .brush-btns { display:flex; gap:8px; margin-bottom:2px; }
+  .brush-btns .btn { flex:1; }
+  .brush-hint { font-size:11.5px; color:var(--text-3); margin-top:9px; line-height:1.55; }
+  #nudgePreview.brushing { cursor:crosshair; touch-action:none; }
+
   /* ===== Photo strip (small thumbnails to select) ===== */
   .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(84px,1fr)); gap:8px; }
   .cell { position:relative; padding:0; border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; cursor:pointer; background:var(--bg-deep);
@@ -323,6 +329,17 @@
           <div class="acc-body">
             <div class="pane-label" id="nudgeName"></div>
             <div id="nudgeControls"></div>
+          </div>
+        </div>
+        <!-- 국소 노출 줄이기 (브러쉬) — per-photo -->
+        <div class="acc">
+          <button class="acc-head" type="button" aria-expanded="false">
+            <span class="acc-caret">▸</span>
+            <span class="acc-title">국소 노출 줄이기 (브러쉬)</span>
+            <span class="acc-badge">이 장만</span>
+          </button>
+          <div class="acc-body" hidden>
+            <div id="brushControls"></div>
           </div>
         </div>
         <div class="pane-block">
