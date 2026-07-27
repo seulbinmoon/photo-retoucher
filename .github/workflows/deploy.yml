@@ -24,7 +24,7 @@ jobs:
       - uses: pnpm/action-setup@v4          # package.json의 packageManager 필드에서 pnpm 버전 자동 인식
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22          # pnpm 11.15.1 은 Node 22.13+ 필요 (node:sqlite)
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
