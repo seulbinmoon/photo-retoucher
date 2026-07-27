@@ -1,0 +1,46 @@
+name: Deploy PWA to GitHub Pages
+
+# main 브랜치에 push되면 자동으로 PWA를 빌드해 GitHub Pages에 배포합니다.
+# 설치된 PWA는 registerType:autoUpdate 라서, 배포 후 앱을 다시 열면 자동 갱신됩니다.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4          # package.json의 packageManager 필드에서 pnpm 버전 자동 인식
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+        env:
+          BUILD_TARGET: pwa
+          BASE_PATH: /${{ github.event.repository.name }}/   # 레포 이름에 맞춰 자산 경로 자동 설정
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-pwa
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

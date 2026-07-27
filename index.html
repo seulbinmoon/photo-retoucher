@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>사진 보정기</title>
+<style>
+  /* ===== Cinematic Dark · design-for-ai DNA (family: cinematic-dark · comp: 3-pane editor · hue: green 164 · sig: margin stamps) ===== */
+  :root {
+    --bg:#121312; --bg-deep:#0c0d0c;
+    --surface:#191a19; --surface-2:#202322; --surface-3:#282b29;
+    --border:#2f3431; --border-strong:#434b47;
+    --text:#e4e9e7; --text-2:#b1bab5; --text-3:#79837d;
+    --accent:#84c9a9; --accent-hover:#9adbbd; --accent-on:#05100b;
+    --accent-weak:#1a2520; --accent-text:#9bc2af;
+    --error:#c56c65; --success:#84cc86;
+    --radius:8px; --radius-lg:14px;
+    --ring:0 0 0 3px rgba(132,201,169,.34);
+    --shadow:0 18px 50px -20px rgba(0,0,0,.7);
+    --font:"Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+    --mono:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --dur:220ms;
+  }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }   /* hidden 속성이 항상 우선 (display:flex 규칙에 지지 않도록) */
+  html, body { height:100%; }
+  body {
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:var(--font); font-size:14px; line-height:1.5; letter-spacing:-0.006em;
+    -webkit-font-smoothing:antialiased;
+    display:flex; flex-direction:column; height:100vh; overflow:hidden;
+  }
+  body.busy { cursor:progress; }
+  h1,h2,h3,p { margin:0; }
+  button { font-family:inherit; }
+
+  /* rubber-stamp status mark — the DNA signature, lives in the margins */
+  .stamp {
+    font-family:var(--mono); font-size:10px; font-weight:600; letter-spacing:.14em; text-transform:uppercase;
+    color:var(--text-3); border:1px solid var(--border-strong); border-radius:4px; padding:3px 8px;
+    display:inline-flex; align-items:center; gap:6px; transform:rotate(-1.5deg);
+  }
+
+  /* ===== App bar ===== */
+  .appbar {
+    flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:16px;
+    height:60px; padding:0 22px; background:var(--bg-deep); border-bottom:1px solid var(--border); z-index:20;
+  }
+  .brand { display:flex; align-items:center; gap:11px; min-width:0; }
+  .brand .logo { width:28px; height:28px; border-radius:8px; flex:0 0 auto; }
+  .brand .name { font-size:15px; font-weight:640; letter-spacing:-0.01em; }
+  @media (max-width:560px){ .brand .badge{ display:none; } }
+
+  /* ===== Workspace (3-pane: 입력·묶음 | 사진 | 보정) ===== */
+  .workspace { flex:1 1 auto; min-height:0; display:grid; grid-template-columns:minmax(240px, 280px) 1fr minmax(280px, 320px); }
+
+  .pane-left { overflow-y:auto; border-right:1px solid var(--border); padding:18px 15px 40px; display:flex; flex-direction:column; gap:22px; }
+  .pane-right { overflow-y:auto; border-left:1px solid var(--border); padding:18px 15px 40px; display:flex; flex-direction:column; gap:22px; }
+  .pane-block { display:flex; flex-direction:column; gap:11px; }
+  .pane-label { font-family:var(--mono); font-size:10.5px; letter-spacing:.14em; text-transform:uppercase; color:var(--text-3); }
+
+  .pane-center {
+    position:relative; overflow:hidden; padding:26px; display:flex; flex-direction:column;
+    /* light from ONE direction — a single glow over the stage, treated as an event */
+    background-image:radial-gradient(760px 360px at 55% -6%, rgba(132,201,169,.10), transparent 60%);
+  }
+
+  /* empty editor — oversized display type emerging from darkness */
+  .editor-placeholder { margin:auto; text-align:center; max-width:36ch; padding:20px; }
+  .editor-placeholder h1 { font-size:42px; font-weight:830; letter-spacing:-0.04em; line-height:1.02; }
+  .editor-placeholder p { color:var(--text-2); margin-top:18px; font-size:14.5px; }
+  @media (max-width:560px){ .editor-placeholder h1{ font-size:30px; } }
+
+  /* ===== Buttons ===== */
+  .btn {
+    appearance:none; display:inline-flex; align-items:center; justify-content:center; gap:7px;
+    height:40px; padding:0 16px; border-radius:var(--radius); font-size:13.5px; font-weight:600;
+    border:1px solid transparent; cursor:pointer; white-space:nowrap; color:var(--text);
+    transition:background var(--dur), border-color var(--dur), color var(--dur), transform var(--dur);
+  }
+  .btn:focus-visible { outline:none; box-shadow:var(--ring); }
+  .btn-primary { background:var(--accent); color:var(--accent-on); font-weight:680; }
+  .btn-primary:hover { background:var(--accent-hover); }
+  .btn-primary:active { transform:translateY(1px); }
+  .btn-secondary { background:var(--surface-2); border-color:var(--border-strong); color:var(--text); }
+  .btn-secondary:hover { background:var(--surface-3); border-color:var(--accent); }
+  .btn-ghost { background:transparent; color:var(--text-2); }
+  .btn-ghost:hover { background:var(--surface-2); color:var(--text); }
+  .btn[disabled] { opacity:.45; cursor:not-allowed; }
+  .btn-sm { height:33px; padding:0 12px; font-size:12.5px; }
+  .btn-block { width:100%; }
+
+  /* ===== Dropzones ===== */
+  .dropzone {
+    position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; text-align:center;
+    padding:20px 16px; border:1.5px dashed var(--border-strong); border-radius:var(--radius-lg);
+    background:var(--surface); color:var(--text-2); cursor:pointer;
+    transition:border-color var(--dur), background var(--dur), box-shadow var(--dur);
+  }
+  .dropzone:hover, .dropzone.drag { border-color:var(--accent); background:var(--accent-weak); box-shadow:0 0 0 1px rgba(132,201,169,.25) inset; }
+  .dropzone:focus-within { outline:none; box-shadow:var(--ring); border-color:var(--accent); }
+  .dropzone .dz-title { font-size:13.5px; font-weight:600; color:var(--text); }
+  .dropzone .dz-sub { font-size:11.5px; color:var(--text-3); }
+  .dropzone.compact { padding:14px 15px; }
+  .dropzone input[type=file] { position:absolute; inset:0; opacity:0; cursor:pointer; }
+
+  /* reference image preview + 수정(replace) button */
+  .ref-preview { display:flex; flex-direction:column; gap:9px; }
+  .ref-thumb { position:relative; }
+  .ref-thumb img { width:100%; max-height:175px; object-fit:cover; display:block; border:1px solid var(--border); border-radius:var(--radius); }
+  .ref-edit-btn { position:absolute; top:8px; right:8px; height:28px; padding:0 12px; border-radius:6px; border:1px solid var(--border-strong); background:rgba(12,13,12,.82); color:var(--text); font-size:12px; font-weight:600; cursor:pointer; transition:background var(--dur), color var(--dur), border-color var(--dur); }
+  .ref-edit-btn:hover { background:var(--accent); color:var(--accent-on); border-color:var(--accent); }
+  .ref-edit-btn:focus-visible { outline:none; box-shadow:var(--ring); }
+
+  /* ===== switch ===== */
+  .switch-row { display:flex; align-items:center; gap:10px; }
+  .switch-row .txt { font-size:12.5px; color:var(--text-2); }
+  .switch-row .txt b { color:var(--text); font-weight:600; }
+  .switch { position:relative; display:inline-flex; flex:0 0 auto; width:40px; height:23px; cursor:pointer; }
+  .switch input { position:absolute; opacity:0; width:100%; height:100%; margin:0; cursor:pointer; }
+  .switch .track { position:absolute; inset:0; background:var(--surface-3); border:1px solid var(--border-strong); border-radius:999px; transition:background var(--dur), border-color var(--dur); }
+  .switch .track::after { content:""; position:absolute; top:2px; left:2px; width:17px; height:17px; background:var(--text-2); border-radius:50%; transition:transform var(--dur), background var(--dur); }
+  .switch input:checked + .track { background:var(--accent); border-color:var(--accent); }
+  .switch input:checked + .track::after { transform:translateX(17px); background:var(--accent-on); }
+  .switch input:focus-visible + .track { box-shadow:var(--ring); }
+
+  /* ===== Sliders ===== */
+  .ctl { display:grid; grid-template-columns:70px 1fr; align-items:center; gap:8px; margin:8px 0; }
+  .ctl > label { display:flex; justify-content:space-between; font-size:12px; color:var(--text-2); }
+  .ctl .val { color:var(--text-3); font-variant-numeric:tabular-nums; font-family:var(--mono); }
+  .ctl-input { display:flex; align-items:center; gap:5px; min-width:0; }
+  .ctl-input input[type=range] { flex:1; min-width:0; height:22px; accent-color:var(--accent); background:transparent; }
+  .step { flex:0 0 auto; width:26px; height:26px; padding:0; border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text-2); border-radius:6px; font-size:.66rem; line-height:1; cursor:pointer; transition:background var(--dur), color var(--dur); }
+  .step:hover { background:var(--surface-3); color:var(--text); }
+  .step:focus-visible { outline:none; box-shadow:var(--ring); }
+  .group-title { font-size:11px; font-family:var(--mono); letter-spacing:.1em; text-transform:uppercase; color:var(--text-3); margin:16px 0 6px; padding-top:14px; border-top:1px solid var(--border); }
+
+  .edit-hint { color:var(--text-3); font-size:13px; text-align:center; padding:40px 16px; border:1px dashed var(--border); border-radius:var(--radius-lg); }
+
+  /* accordion — 스코프별 보정 메뉴 구분 (이 사진만 / 모든 사진 공통) */
+  .acc { border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; background:var(--surface); }
+  .acc-head { width:100%; display:flex; align-items:center; gap:9px; padding:11px 12px; background:transparent; border:none; cursor:pointer; color:var(--text); font-size:13px; font-weight:640; text-align:left; transition:background var(--dur); }
+  .acc-head:hover { background:var(--surface-2); }
+  .acc-head:focus-visible { outline:none; box-shadow:var(--ring); }
+  .acc-caret { flex:0 0 auto; width:12px; font-size:10px; color:var(--text-3); }
+  .acc-title { flex:1 1 auto; }
+  .acc-badge { flex:0 0 auto; font-family:var(--mono); font-size:9.5px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; padding:2px 8px; border-radius:999px; background:var(--surface-3); color:var(--text-2); }
+  .acc-badge.accent { color:var(--accent-on); background:var(--accent); }
+  .acc-body { padding:2px 12px 14px; }
+
+  /* ===== Photo strip (small thumbnails to select) ===== */
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(84px,1fr)); gap:8px; }
+  .cell { position:relative; padding:0; border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; cursor:pointer; background:var(--bg-deep);
+    transition:border-color var(--dur), box-shadow var(--dur), transform var(--dur); animation:emerge var(--dur) ease-out both; }
+  .cell:hover { border-color:var(--border-strong); box-shadow:0 12px 30px -16px rgba(0,0,0,.8); transform:translateY(-2px); }
+  .cell:focus-visible { outline:none; box-shadow:var(--ring); }
+  .cell.sel { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent), 0 0 22px -6px rgba(132,201,169,.5); }
+  .cell img { display:block; width:100%; aspect-ratio:4/3; object-fit:cover; }
+  @keyframes emerge { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+  /* 개별 삭제 버튼 (썸네일 hover 시 노출) */
+  .cell-del { position:absolute; top:5px; right:5px; width:22px; height:22px; display:flex; align-items:center; justify-content:center; border-radius:6px; background:rgba(12,13,12,.8); color:var(--text-2); font-size:16px; line-height:1; cursor:pointer; opacity:0; transition:opacity var(--dur), background var(--dur), color var(--dur); }
+  .cell:hover .cell-del, .cell:focus-within .cell-del { opacity:1; }
+  .cell-del:hover { background:var(--error); color:#fff; }
+
+  /* 갤러리 헤더 + 전체 삭제 링크 */
+  .pane-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .link-btn { background:none; border:none; padding:2px; font-family:var(--font); font-size:11.5px; color:var(--text-3); cursor:pointer; transition:color var(--dur); }
+  .link-btn:hover { color:var(--error); }
+  .link-btn:focus-visible { outline:none; box-shadow:var(--ring); border-radius:4px; }
+
+  /* ===== Empty state ===== */
+  .empty { display:flex; flex-direction:column; align-items:center; gap:8px; text-align:center; padding:30px 14px; color:var(--text-3);
+    border:1px dashed var(--border); border-radius:var(--radius-lg); }
+  .empty .em-icon { width:34px; height:34px; opacity:.6; }
+  .empty .em-title { font-size:13px; font-weight:600; color:var(--text-2); }
+  .empty .em-sub { font-size:12px; }
+
+  /* ===== Status ===== */
+  .status { display:flex; align-items:center; gap:9px; font-family:var(--mono); font-size:12px; letter-spacing:.04em; color:var(--text-2); min-height:16px; }
+  .status:empty { display:none; }
+  .spinner { width:14px; height:14px; border:2px solid var(--surface-3); border-top-color:var(--accent); border-radius:50%; animation:spin .7s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+
+  /* ===== Center — the photo ONLY (fixed, fills) ===== */
+  .editor { display:flex; flex-direction:column; gap:14px; flex:1 1 auto; min-height:0; }
+  .editor-stage {
+    flex:1 1 auto; min-height:0; background:var(--bg-deep);
+    border:1px solid var(--border); border-radius:var(--radius-lg); overflow:hidden;
+    box-shadow:var(--shadow); display:flex; align-items:center; justify-content:center; padding:10px; position:relative;
+  }
+  .preview { display:block; max-width:100%; max-height:100%; width:auto; height:auto; }
+  /* filename branded onto the photo — margin-mark flavor without a boxed chip */
+  .stage-cap { position:absolute; left:16px; bottom:14px; z-index:3; font-family:var(--mono); font-size:10px; font-weight:600; letter-spacing:.13em; text-transform:uppercase; color:var(--text-2); text-shadow:0 1px 8px rgba(0,0,0,.95); transform:rotate(-1.3deg); max-width:70%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .preview-tools { flex:0 0 auto; display:flex; gap:9px; }
+  .preview-tools .btn { flex:1; }
+  .gridbtn.on { background:var(--accent); color:var(--accent-on); border-color:var(--accent); }
+
+  /* ===== Responsive — stack the panes ===== */
+  @media (max-width:1000px){
+    body { height:auto; overflow:auto; }
+    .workspace { grid-template-columns:1fr; }
+    .pane-left { border-right:none; border-bottom:1px solid var(--border); overflow:visible; }
+    .pane-right { border-left:none; border-top:1px solid var(--border); overflow:visible; }
+    .pane-center { min-height:64vh; }
+    .preview { max-height:58vh; }
+  }
+
+  /* ===== Toast (stamp-flavored) ===== */
+  .toast {
+    position:fixed; left:50%; bottom:24px; transform:translateX(-50%) translateY(8px);
+    background:var(--surface-2); color:var(--text); border:1px solid var(--border-strong);
+    font-family:var(--mono); font-size:12px; letter-spacing:.04em; padding:11px 16px; border-radius:var(--radius);
+    box-shadow:var(--shadow); opacity:0; pointer-events:none; transition:opacity var(--dur), transform var(--dur); z-index:50; max-width:90vw;
+  }
+  .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  .toast.error { border-color:var(--error); color:#f2c9c5; }
+  .toast.success { border-color:var(--accent); color:var(--accent-text); }
+
+  @media (prefers-reduced-motion:reduce){ *{ transition:none !important; animation:none !important; } }
+</style>
+</head>
+<body>
+  <header class="appbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="120" fill="#84c9a9"/><rect x="176" y="150" width="160" height="40" rx="14" fill="#0c0d0c"/><circle cx="256" cy="286" r="118" fill="none" stroke="#0c0d0c" stroke-width="28"/><circle cx="256" cy="286" r="50" fill="#0c0d0c"/></svg>
+      <span class="name">사진 보정기</span>
+      <span class="badge stamp">로컬 처리</span>
+    </div>
+    <div id="downloadSection" hidden style="display:flex; align-items:center; gap:8px;">
+      <button id="downloadOneBtn" class="btn btn-secondary btn-sm">이 장 다운로드</button>
+      <button id="downloadBtn" class="btn btn-primary btn-sm">전부 다운로드 (ZIP)</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <!-- LEFT: 기준 이미지 · 사진 올리기 · 사진 묶음 -->
+    <aside class="pane-left">
+      <div class="pane-block">
+        <div class="pane-label">기준 이미지 · 색·톤만 참고</div>
+        <div class="dropzone compact" id="refDrop">
+          <span class="dz-title">📷 기준 이미지 (선택)</span>
+          <span class="dz-sub">마음에 드는 느낌의 사진</span>
+          <input id="refInput" type="file" accept="image/jpeg,image/png" aria-label="기준 이미지 올리기" />
+        </div>
+        <div id="refPreviewWrap" class="ref-preview" hidden>
+          <div class="ref-thumb">
+            <img id="refPreview" alt="기준 이미지 미리보기" />
+            <button id="refEdit" class="ref-edit-btn">수정</button>
+          </div>
+          <button id="clearRef" class="btn btn-ghost btn-sm" style="align-self:flex-start;">기준 지우기 (매칭 끄기)</button>
+        </div>
+      </div>
+
+      <div class="pane-block">
+        <div class="pane-label">보정할 사진</div>
+        <div class="dropzone compact" id="photoDrop">
+          <span class="dz-title">🖼️ 사진 올리기</span>
+          <span class="dz-sub">JPEG · PNG · 여러 장 · 끌어다 놓기</span>
+          <input id="photoInput" type="file" accept="image/jpeg,image/png" multiple aria-label="프로젝트 사진 올리기" />
+        </div>
+        <div class="switch-row">
+          <label class="switch"><input id="smartAuto" type="checkbox" checked /><span class="track"></span></label>
+          <span class="txt"><b>스마트 자동보정</b> · 전체 통일</span>
+        </div>
+        <p id="status" class="status" aria-live="polite"></p>
+      </div>
+
+      <div class="pane-block">
+        <div class="pane-head">
+          <span class="pane-label">사진 묶음 · 눌러서 편집</span>
+          <button id="clearAllBtn" class="link-btn" hidden>전체 삭제</button>
+        </div>
+        <div id="empty" class="empty">
+          <svg class="em-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.2"/><path d="M8 5l1.2-2h5.6L16 5"/></svg>
+          <span class="em-title">아직 사진이 없습니다</span>
+          <span class="em-sub">위에서 사진을 올려 시작하세요.</span>
+        </div>
+        <div id="grid" class="grid"></div>
+      </div>
+    </aside>
+
+    <!-- CENTER: 큰 사진 (고정) -->
+    <section class="pane-center">
+      <div id="editorPlaceholder" class="editor-placeholder">
+        <h1>어서와<br>자동보정은 처음이지?</h1>
+        <p>왼쪽에서 사진을 올리고 묶음에서 한 장을 누르면, 여기에서 크게 보며 오른쪽 메뉴로 다듬습니다.</p>
+      </div>
+
+      <div id="nudgeSection" class="editor" hidden>
+        <div class="editor-stage">
+          <canvas id="nudgePreview" class="preview"></canvas>
+          <span class="stage-cap" id="stageCap"></span>
+        </div>
+        <div class="preview-tools">
+          <button id="compareBtn" class="btn btn-secondary btn-sm">👁 원본과 비교 (누르는 동안)</button>
+          <button id="gridBtn" class="btn btn-secondary btn-sm gridbtn">▦ 수직수평 격자</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT: 보정 메뉴 (별도 패널) -->
+    <aside class="pane-right">
+      <div id="editHint" class="edit-hint">왼쪽 묶음에서 사진을 선택하면 이곳에 보정 메뉴가 나타납니다.</div>
+      <div id="editBody" hidden style="display:flex; flex-direction:column; gap:14px;">
+        <!-- 모든 사진 공통 (global) — 위, 접힘 -->
+        <div class="acc">
+          <button class="acc-head" type="button" aria-expanded="false">
+            <span class="acc-caret">▸</span>
+            <span class="acc-title">프로젝트 룩</span>
+            <span class="acc-badge accent">모든 사진</span>
+          </button>
+          <div class="acc-body" hidden>
+            <div id="controls"></div>
+          </div>
+        </div>
+        <!-- 이 장만 (per-photo) — 아래, 펼침 -->
+        <div class="acc">
+          <button class="acc-head" type="button" aria-expanded="true">
+            <span class="acc-caret">▾</span>
+            <span class="acc-title">1장 상세보정</span>
+            <span class="acc-badge">이 장만</span>
+          </button>
+          <div class="acc-body">
+            <div class="pane-label" id="nudgeName"></div>
+            <div id="nudgeControls"></div>
+          </div>
+        </div>
+        <div class="pane-block">
+          <button id="nudgeReset" class="btn btn-ghost btn-sm btn-block">1장 상세보정 초기화</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
